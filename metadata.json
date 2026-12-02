@@ -1,0 +1,6 @@
+{
+  "name": "FocusGuard",
+  "description": "Strict app-locking and screen-time reduction companion with unbreakable timed locks, mandatory cooldowns, offline encryption, cloud sync, and habit streaks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

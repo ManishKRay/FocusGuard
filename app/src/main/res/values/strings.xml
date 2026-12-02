@@ -1,0 +1,49 @@
+<resources>
+    <string name="app_name">FocusGuard</string>
+    <string name="accessibility_service_label">FocusGuard Real-Time Blocker</string>
+    <string name="accessibility_service_description">Monitors foreground app switches to strictly block locked apps during active focus timers and mandatory cooldowns, and blocks force-stop or uninstall tampering while locks are active.</string>
+    <string name="device_admin_label">FocusGuard Uninstall Guard</string>
+    <string name="device_admin_description">Prevents FocusGuard from being uninstalled while an active focus lock or mandatory cooldown is running.</string>
+
+    <!-- Navigation -->
+    <string name="nav_guard">Guard</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_stats">Stats</string>
+    <string name="nav_vault">Vault</string>
+
+    <!-- Security Gate -->
+    <string name="pin_gate_title">FocusGuard Locked</string>
+    <string name="pin_gate_subtitle">Enter your PIN or use biometrics to access settings and lock controls.</string>
+    <string name="pin_setup_title">Set Your Guard PIN</string>
+    <string name="pin_setup_subtitle">Create a 4–6 digit PIN to strictly protect FocusGuard and your lock rules.</string>
+    <string name="pin_confirm_title">Confirm Guard PIN</string>
+    <string name="pin_confirm_subtitle">Re-enter your PIN to finalize encrypted local protection.</string>
+    <string name="pin_error_mismatch">PINs do not match. Try again.</string>
+    <string name="pin_error_incorrect">Incorrect PIN. Access denied.</string>
+    <string name="pin_biometric_button">Unlock with Biometrics</string>
+
+    <!-- Lock Overlay -->
+    <string name="overlay_phase_locked">ACTIVE LOCK</string>
+    <string name="overlay_phase_cooldown">MANDATORY COOLDOWN</string>
+    <string name="overlay_phase_tamper">ANTI-TAMPER SHIELD</string>
+    <string name="overlay_return_home">Return to Focus</string>
+    <string name="overlay_tamper_message">Settings and uninstall controls are locked while an active FocusGuard timer or cooldown is running.</string>
+    <string name="overlay_cooldown_message">Lock finished — mandatory cooldown is active to prevent impulsive re-opening.</string>
+    <string name="overlay_locked_message">This app is strictly locked until the timer and mandatory cooldown officially expire.</string>
+
+    <!-- Notifications -->
+    <string name="channel_reminders_name">Focus Reminders</string>
+    <string name="channel_reminders_desc">Daily progress nudges and streak check-in reminders.</string>
+    <string name="channel_lock_events_name">Lock &amp; Cooldown Alerts</string>
+    <string name="channel_lock_events_desc">Notifications when timed locks transition to cooldown or expire.</string>
+
+    <!-- Actions & Descriptions -->
+    <string name="cd_focus_shield">FocusGuard protection shield</string>
+    <string name="cd_app_icon">Application icon</string>
+    <string name="cd_share_streak">Share focus streak</string>
+    <string name="cd_delete_digit">Delete digit</string>
+    <string name="cd_biometric_unlock">Unlock with biometric authentication</string>
+    <string name="cd_lock_status">Lock status indicator</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_add_lock">Add new app lock</string>
+</resources>
