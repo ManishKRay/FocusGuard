@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,6 +86,7 @@ fun GuardDashboardScreen(
     onArchiveExpiredLock: (ActiveAppLock) -> Unit,
     onSetupPin: () -> Unit,
     onEnableAccessibility: () -> Unit,
+    onOpenRestrictedSettingsGuide: () -> Unit,
     onEnableDeviceAdmin: () -> Unit,
     onEnableUsageAccess: () -> Unit,
     onRequestNotifications: () -> Unit
@@ -129,7 +132,13 @@ fun GuardDashboardScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = if (state.hasAnyActiveRestriction) "Anti-Tamper Mode Armed" else "Offline Encrypted Vault",
+                            text = if (state.hasAnyActiveRestriction) {
+                                "Anti-Tamper Mode Armed"
+                            } else if (state.alwaysProtectUninstall && state.protectionHealth.deviceAdminActive) {
+                                "Uninstall Guard Active"
+                            } else {
+                                "Offline Encrypted Vault"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -163,7 +172,7 @@ fun GuardDashboardScreen(
             }
         }
 
-        // Hero Shield Card with subtle generated ambient art
+        // Hero Shield Card
         item {
             HeroShieldCard(
                 activeCount = state.activeLocks.count { it.isUnbreakableActive },
@@ -173,7 +182,7 @@ fun GuardDashboardScreen(
             )
         }
 
-        // Protection Health Card (compact when ready, actionable when shields need activation)
+        // Protection Health Card
         item {
             ProtectionChecklistCard(
                 health = state.protectionHealth,
@@ -181,13 +190,14 @@ fun GuardDashboardScreen(
                 onToggleExpanded = { showProtectionDetails = !showProtectionDetails },
                 onSetupPin = onSetupPin,
                 onEnableAccessibility = onEnableAccessibility,
+                onOpenRestrictedSettingsGuide = onOpenRestrictedSettingsGuide,
                 onEnableDeviceAdmin = onEnableDeviceAdmin,
                 onEnableUsageAccess = onEnableUsageAccess,
                 onRequestNotifications = onRequestNotifications
             )
         }
 
-        // Section Header: Active Locks & Mandatory Cooldowns
+        // Section Header: Active Timers, Locks & Mandatory Cooldowns
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -195,7 +205,7 @@ fun GuardDashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Active Locks & Cooldowns",
+                    text = "Active Timers & Locks",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -276,42 +286,36 @@ private fun HeroShieldCard(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (isArmed) tokens.shieldActiveContainer else MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = if (isArmed) "SHIELD ARMED" else "SHIELD STANDBY",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isArmed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isArmed) tokens.shieldActiveContainer else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
                         Text(
-                            text = if (isArmed) {
-                                "$activeCount App${if (activeCount == 1) "" else "s"} Strictly Locked"
-                            } else {
-                                "Stay Distraction-Free"
-                            },
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (isArmed) {
-                                "Timers & cooldowns are tamper-locked until expiry."
-                            } else {
-                                "Lock games or social apps with an unbreakable timer & cooldown."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = if (isArmed) "SHIELD ARMED" else "SHIELD STANDBY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isArmed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
+                    Text(
+                        text = if (isArmed) {
+                            "$activeCount App${if (activeCount == 1) "" else "s"} Guarded"
+                        } else {
+                            "Stay Distraction-Free"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isArmed) {
+                            "Timers, auto-locks & cooldowns are tamper-locked until expiry."
+                        } else {
+                            "Lock apps now or set an allowed usage timer that auto-locks when time is up."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Row(
@@ -349,7 +353,7 @@ private fun HeroShieldCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Lock an App",
+                        text = "Lock or Set App Timer",
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
@@ -394,6 +398,7 @@ private fun ProtectionChecklistCard(
     onToggleExpanded: () -> Unit,
     onSetupPin: () -> Unit,
     onEnableAccessibility: () -> Unit,
+    onOpenRestrictedSettingsGuide: () -> Unit,
     onEnableDeviceAdmin: () -> Unit,
     onEnableUsageAccess: () -> Unit,
     onRequestNotifications: () -> Unit
@@ -457,7 +462,7 @@ private fun ProtectionChecklistCard(
                     ShieldCheckRow(
                         icon = Icons.Filled.Pin,
                         title = "Guard PIN & Biometrics",
-                        subtitle = "Require PIN/biometrics to open FocusGuard & settings",
+                        subtitle = "Require PIN/biometrics to open FocusGuard & deactivate shields",
                         isActive = health.pinConfigured,
                         actionLabel = "Set PIN",
                         testTag = "shield_setup_pin",
@@ -466,16 +471,54 @@ private fun ProtectionChecklistCard(
                     ShieldCheckRow(
                         icon = Icons.Filled.LockClock,
                         title = "Real-Time App Blocker",
-                        subtitle = "Accessibility service to block locked apps instantly",
+                        subtitle = "Accessibility engine blocks locked apps & Settings uninstall",
                         isActive = health.accessibilityEnabled,
                         actionLabel = "Enable",
                         testTag = "shield_setup_accessibility",
                         onAction = onEnableAccessibility
                     )
+
+                    if (!health.accessibilityEnabled && health.isAndroid13Plus) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = tokens.cooldownContainer,
+                            border = BorderStroke(1.dp, tokens.cooldown.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenRestrictedSettingsGuide)
+                                .testTag("shield_restricted_settings_help")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.HelpOutline,
+                                    contentDescription = null,
+                                    tint = tokens.cooldown,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Seeing \"App was denied access\" on Xiaomi / Android 13+? Tap for 3-step fix.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    tint = tokens.cooldown,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
                     ShieldCheckRow(
                         icon = Icons.Filled.AdminPanelSettings,
                         title = "Uninstall Prevention",
-                        subtitle = "Device Admin guard blocks uninstall during active locks",
+                        subtitle = "Device Admin blocks uninstall from System Settings & Launcher",
                         isActive = health.deviceAdminActive,
                         actionLabel = "Activate",
                         testTag = "shield_setup_admin",
@@ -483,8 +526,8 @@ private fun ProtectionChecklistCard(
                     )
                     ShieldCheckRow(
                         icon = Icons.Filled.QueryStats,
-                        title = "Screen-Time Access",
-                        subtitle = "Reads real weekly device screen-time metrics",
+                        title = "Usage Access (Stats + Fallback Blocker)",
+                        subtitle = "Tracks screen time & backs up real-time app locking",
                         isActive = health.usageAccessGranted,
                         actionLabel = "Grant",
                         testTag = "shield_setup_usage",
@@ -493,7 +536,7 @@ private fun ProtectionChecklistCard(
                     ShieldCheckRow(
                         icon = Icons.Filled.NotificationsActive,
                         title = "Smart Focus Nudges",
-                        subtitle = "Daily reminders & cooldown transition alerts",
+                        subtitle = "Daily reminders, timer-ended & cooldown alerts",
                         isActive = health.notificationsGranted,
                         actionLabel = "Allow",
                         testTag = "shield_setup_notifications",
@@ -594,25 +637,33 @@ private fun ActiveLockCard(
     val timeFormat = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
     val phaseAccent = when (lock.phase) {
+        LockPhase.ALLOWANCE -> tokens.allowance
         LockPhase.LOCKED -> MaterialTheme.colorScheme.primary
         LockPhase.COOLDOWN -> tokens.cooldown
         LockPhase.EXPIRED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val phaseContainer = when (lock.phase) {
+        LockPhase.ALLOWANCE -> tokens.allowanceContainer
         LockPhase.LOCKED -> tokens.shieldActiveContainer
         LockPhase.COOLDOWN -> tokens.cooldownContainer
         LockPhase.EXPIRED -> MaterialTheme.colorScheme.surfaceVariant
     }
     val phaseLabel = when (lock.phase) {
+        LockPhase.ALLOWANCE -> "ALLOWANCE TIMER"
         LockPhase.LOCKED -> "LOCKED"
         LockPhase.COOLDOWN -> "MANDATORY COOLDOWN"
         LockPhase.EXPIRED -> "COMPLETED"
+    }
+    val phaseIcon = when (lock.phase) {
+        LockPhase.ALLOWANCE -> Icons.Filled.Timer
+        LockPhase.COOLDOWN -> Icons.Filled.HourglassBottom
+        else -> Icons.Filled.Lock
     }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.4f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("active_lock_card_${lock.packageName}")
@@ -643,7 +694,11 @@ private fun ActiveLockCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${lock.category.label} • Ends ${timeFormat.format(Date(lock.cooldownEndTimeMillis))}",
+                            text = if (lock.phase == LockPhase.ALLOWANCE) {
+                                "Auto-locks at ${timeFormat.format(Date(lock.allowanceEndTimeMillis))}"
+                            } else {
+                                "${lock.category.label} • Ends ${timeFormat.format(Date(lock.cooldownEndTimeMillis))}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -660,7 +715,7 @@ private fun ActiveLockCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = if (lock.phase == LockPhase.COOLDOWN) Icons.Filled.HourglassBottom else Icons.Filled.Lock,
+                            imageVector = phaseIcon,
                             contentDescription = stringResource(R.string.cd_lock_status),
                             tint = phaseAccent,
                             modifier = Modifier.size(13.dp)
@@ -682,7 +737,11 @@ private fun ActiveLockCard(
             ) {
                 Column {
                     Text(
-                        text = if (lock.phase == LockPhase.COOLDOWN) "Cooldown Remaining" else "Lock Timer Remaining",
+                        text = when (lock.phase) {
+                            LockPhase.ALLOWANCE -> "Allowed Usage Remaining"
+                            LockPhase.COOLDOWN -> "Cooldown Remaining"
+                            else -> "Lock Timer Remaining"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -695,11 +754,19 @@ private fun ActiveLockCard(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "${lock.blockedAttempts} blocked",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (lock.phase == LockPhase.ALLOWANCE) {
+                        Text(
+                            text = "Then ${ReportExportManager.formatHoursMinutes(lock.lockDurationMinutes)} lock",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            text = "${lock.blockedAttempts} blocked",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text(
                         text = "+${ReportExportManager.formatHoursMinutes(lock.cooldownDurationMinutes)} cooldown",
                         style = MaterialTheme.typography.bodySmall,
@@ -708,16 +775,33 @@ private fun ActiveLockCard(
                 }
             }
 
-            // Dual-phase progress bar (Lock segment + Mandatory Cooldown segment)
+            // 2- or 3-segment progress bar (Allowance + Lock + Mandatory Cooldown)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(7.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (lock.allowanceDurationMinutes > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(0.24f)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(lock.allowanceProgress.coerceIn(0f, 1f))
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(tokens.allowance)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .weight(0.72f)
+                        .weight(if (lock.allowanceDurationMinutes > 0) 0.52f else 0.72f)
                         .height(7.dp)
                         .clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -732,7 +816,7 @@ private fun ActiveLockCard(
                 }
                 Box(
                     modifier = Modifier
-                        .weight(0.28f)
+                        .weight(0.24f)
                         .height(7.dp)
                         .clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -884,12 +968,12 @@ private fun EmptyLocksCard(onPickApps: () -> Unit) {
                 }
             }
             Text(
-                text = "No Active App Locks",
+                text = "No Active Timers or Locks",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Select games, video, or social apps to start an unbreakable timed lock followed by a mandatory cooldown.",
+                text = "Lock games or social apps immediately, or give yourself a timed usage allowance that auto-locks the instant time runs out.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center

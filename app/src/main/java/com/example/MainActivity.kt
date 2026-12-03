@@ -67,6 +67,7 @@ import com.example.ui.UiEffect
 import com.example.ui.components.ConfigureLockSheet
 import com.example.ui.components.ExtendLockSheet
 import com.example.ui.components.PinGateScreen
+import com.example.ui.components.RestrictedSettingsDialog
 import com.example.ui.screens.AppPickerScreen
 import com.example.ui.screens.GuardDashboardScreen
 import com.example.ui.screens.StatsScreen
@@ -107,7 +108,6 @@ fun FocusGuardApp(
     var pendingBackupPassphrase by remember { mutableStateOf("") }
     var pendingRestorePassphrase by remember { mutableStateOf("") }
 
-    // Lifecycle observer: re-locks FocusGuard when returning from background if PIN is configured
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -120,7 +120,6 @@ fun FocusGuardApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // One-shot UI effects (Snackbar messages & Android Share Sheets)
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
@@ -130,11 +129,13 @@ fun FocusGuardApp(
                         context.startActivity(Intent.createChooser(effect.intent, effect.chooserTitle))
                     }
                 }
+                is UiEffect.OpenSettingsIntent -> {
+                    runCatching { context.startActivity(effect.intent) }
+                }
             }
         }
     }
 
-    // Activity Result Launchers (Zero broad storage permissions — SAF + Runtime POST_NOTIFICATIONS)
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -178,20 +179,32 @@ fun FocusGuardApp(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             viewModel.markExternalFlowLaunching()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.markExternalFlowLaunching()
+            runCatching { context.startActivity(ProtectionStatusChecker.createAppNotificationSettingsIntent(context)) }
         }
     }
 
     val openAccessibilitySettings: () -> Unit = {
+        viewModel.preparePermissionActivationWindow()
         viewModel.markExternalFlowLaunching()
         runCatching { context.startActivity(ProtectionStatusChecker.createAccessibilitySettingsIntent()) }
     }
 
+    val openAppInfoSettings: () -> Unit = {
+        viewModel.preparePermissionActivationWindow()
+        viewModel.markExternalFlowLaunching()
+        runCatching { context.startActivity(ProtectionStatusChecker.createAppDetailsSettingsIntent(context)) }
+    }
+
     val activateDeviceAdmin: () -> Unit = {
+        viewModel.preparePermissionActivationWindow()
         viewModel.markExternalFlowLaunching()
         runCatching { context.startActivity(ProtectionStatusChecker.createDeviceAdminActivationIntent(context)) }
     }
 
     val openUsageAccessSettings: () -> Unit = {
+        viewModel.preparePermissionActivationWindow()
         viewModel.markExternalFlowLaunching()
         runCatching { context.startActivity(ProtectionStatusChecker.createUsageAccessSettingsIntent()) }
     }
@@ -208,7 +221,6 @@ fun FocusGuardApp(
     FocusGuardTheme(themePreference = state.themePreference) {
         val tokens = FocusGuardTokens.colors
 
-        // Strict PIN / Biometric Gate (renders instantly on frame 1 when PIN is configured)
         if (!state.isAppUnlocked || state.pinFlowMode != PinFlowMode.NONE) {
             PinGateScreen(
                 mode = if (!state.isAppUnlocked) PinFlowMode.UNLOCK_APP else state.pinFlowMode,
@@ -223,7 +235,6 @@ fun FocusGuardApp(
             return@FocusGuardTheme
         }
 
-        // Handle Back button on secondary tabs to return cleanly to Guard Home
         BackHandler(enabled = state.selectedTab != NavTab.GUARD) {
             viewModel.selectTab(NavTab.GUARD)
         }
@@ -328,6 +339,7 @@ fun FocusGuardApp(
                                     onArchiveExpiredLock = viewModel::archiveExpiredLock,
                                     onSetupPin = viewModel::startPinSetup,
                                     onEnableAccessibility = openAccessibilitySettings,
+                                    onOpenRestrictedSettingsGuide = viewModel::openRestrictedSettingsGuide,
                                     onEnableDeviceAdmin = activateDeviceAdmin,
                                     onEnableUsageAccess = openUsageAccessSettings,
                                     onRequestNotifications = requestNotifications
@@ -353,13 +365,20 @@ fun FocusGuardApp(
                                     onDisablePin = viewModel::requestDisablePin,
                                     onToggleBiometric = viewModel::setBiometricEnabled,
                                     onToggleAntiTamper = viewModel::setAntiTamperEnabled,
-                                    onOpenAccessibilitySettings = openAccessibilitySettings,
+                                    onToggleAlwaysProtectUninstall = viewModel::setAlwaysProtectUninstall,
+                                    onToggleBlockSystemSettings = viewModel::setBlockSystemSettings,
+                                    onToggleFallbackMonitor = viewModel::setFallbackMonitorEnabled,
+                                    onCloseMaintenanceWindow = viewModel::closeMaintenanceWindowNow,
+                                    onActivateAccessibility = openAccessibilitySettings,
+                                    onDeactivatePermission = viewModel::requestPermissionDeactivate,
+                                    onOpenRestrictedSettingsGuide = viewModel::openRestrictedSettingsGuide,
                                     onActivateDeviceAdmin = activateDeviceAdmin,
+                                    onActivateUsageAccess = openUsageAccessSettings,
+                                    onRequestNotificationPermission = requestNotifications,
                                     onToggleDailyReminder = viewModel::setDailyReminderEnabled,
                                     onToggleLockAlerts = viewModel::setLockAlertsEnabled,
                                     onSelectReminderTime = viewModel::setReminderTime,
                                     onSendTestNudge = viewModel::sendTestNudge,
-                                    onRequestNotificationPermission = requestNotifications,
                                     onSelectTheme = viewModel::setThemePreference,
                                     onRequestDriveBackup = { passphrase ->
                                         pendingBackupPassphrase = passphrase
@@ -392,13 +411,12 @@ fun FocusGuardApp(
             }
         }
 
-        // Modal sheets for arming a new lock or extending an active lock
         state.selectedAppToConfigure?.let { app ->
             ConfigureLockSheet(
                 app = app,
                 onDismiss = viewModel::dismissConfigureLockSheet,
-                onArmLock = { lockMins, coolMins, note ->
-                    viewModel.armTimedLock(app, lockMins, coolMins, note)
+                onArmLock = { allowMins, lockMins, coolMins, note ->
+                    viewModel.armTimedLock(app, allowMins, lockMins, coolMins, note)
                 }
             )
         }
@@ -410,6 +428,15 @@ fun FocusGuardApp(
                 onExtend = { extraLock, extraCool ->
                     viewModel.extendLock(activeLock, extraLock, extraCool)
                 }
+            )
+        }
+
+        if (state.showRestrictedSettingsGuide) {
+            RestrictedSettingsDialog(
+                onOpenAppInfo = openAppInfoSettings,
+                onOpenAccessibilitySettings = openAccessibilitySettings,
+                onOpenUsageAccess = openUsageAccessSettings,
+                onDismiss = viewModel::dismissRestrictedSettingsGuide
             )
         }
     }

@@ -69,7 +69,9 @@ fun PinGateScreen(
     val isSetup = mode == PinFlowMode.SETUP_NEW || mode == PinFlowMode.CHANGE_SET_NEW
     val canDismiss = mode != PinFlowMode.UNLOCK_APP
     val showBiometric = biometricAvailable && biometricEnabled &&
-        (mode == PinFlowMode.UNLOCK_APP || mode == PinFlowMode.CHANGE_VERIFY_OLD)
+        (mode == PinFlowMode.UNLOCK_APP ||
+            mode == PinFlowMode.CHANGE_VERIFY_OLD ||
+            mode == PinFlowMode.VERIFY_FOR_DEACTIVATE)
 
     var enteredPin by remember(mode) { mutableStateOf("") }
     var firstEntryForConfirm by remember(mode) { mutableStateOf<String?>(null) }
@@ -80,7 +82,7 @@ fun PinGateScreen(
     }
 
     LaunchedEffect(mode, showBiometric) {
-        if (showBiometric && mode == PinFlowMode.UNLOCK_APP) {
+        if (showBiometric && (mode == PinFlowMode.UNLOCK_APP || mode == PinFlowMode.VERIFY_FOR_DEACTIVATE)) {
             BiometricHelper.authenticate(
                 context = context,
                 onSuccess = onBiometricSuccess,
@@ -95,6 +97,7 @@ fun PinGateScreen(
         mode == PinFlowMode.CHANGE_SET_NEW -> "Enter New Guard PIN"
         mode == PinFlowMode.CHANGE_VERIFY_OLD -> "Verify Current PIN"
         mode == PinFlowMode.DISABLE_VERIFY -> "Confirm PIN to Remove"
+        mode == PinFlowMode.VERIFY_FOR_DEACTIVATE -> "Authorize Deactivation"
         else -> stringResource(R.string.pin_gate_title)
     }
 
@@ -103,6 +106,7 @@ fun PinGateScreen(
         isSetup -> stringResource(R.string.pin_setup_subtitle)
         mode == PinFlowMode.CHANGE_VERIFY_OLD -> "Enter your current PIN or use biometrics before changing it."
         mode == PinFlowMode.DISABLE_VERIFY -> "Verify your PIN to disable FocusGuard lock screen protection."
+        mode == PinFlowMode.VERIFY_FOR_DEACTIVATE -> "Verify your PIN or biometrics to authorize deactivating this protection."
         else -> stringResource(R.string.pin_gate_subtitle)
     }
 

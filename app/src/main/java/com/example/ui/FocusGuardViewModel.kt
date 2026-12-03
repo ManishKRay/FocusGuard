@@ -18,6 +18,7 @@ import com.example.data.LockHistoryItem
 import com.example.data.LockPhase
 import com.example.data.StreakSummary
 import com.example.data.UsageStatsHelper
+import com.example.enforcement.FocusGuardMonitorService
 import com.example.enforcement.LockOverlayActivity
 import com.example.enforcement.ProtectionHealth
 import com.example.enforcement.ProtectionStatusChecker
@@ -53,7 +54,17 @@ enum class PinFlowMode {
     SETUP_NEW,
     CHANGE_VERIFY_OLD,
     CHANGE_SET_NEW,
-    DISABLE_VERIFY
+    DISABLE_VERIFY,
+    VERIFY_FOR_DEACTIVATE
+}
+
+enum class PermissionDeactivateAction {
+    DEVICE_ADMIN,
+    ACCESSIBILITY,
+    USAGE_ACCESS,
+    NOTIFICATIONS,
+    DISABLE_ALWAYS_PROTECT_UNINSTALL,
+    DISABLE_BLOCK_SYSTEM_SETTINGS
 }
 
 data class FocusGuardUiState(
@@ -65,6 +76,11 @@ data class FocusGuardUiState(
     val biometricAvailable: Boolean = false,
     val biometricEnabled: Boolean = false,
     val antiTamperEnabled: Boolean = true,
+    val alwaysProtectUninstall: Boolean = true,
+    val blockSystemSettings: Boolean = false,
+    val fallbackMonitorEnabled: Boolean = true,
+    val maintenanceWindowSecondsRemaining: Int = 0,
+    val showRestrictedSettingsGuide: Boolean = false,
     val hardwareKeystoreActive: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val dailyReminderEnabled: Boolean = true,
@@ -97,6 +113,7 @@ data class FocusGuardUiState(
 sealed class UiEffect {
     data class ShowMessage(val message: String) : UiEffect()
     data class LaunchShareIntent(val intent: Intent, val chooserTitle: String) : UiEffect()
+    data class OpenSettingsIntent(val intent: Intent) : UiEffect()
 }
 
 class FocusGuardViewModel(application: Application) : AndroidViewModel(application) {
@@ -128,6 +145,9 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             biometricAvailable = BiometricHelper.isBiometricAvailable(appContext),
             biometricEnabled = securityPrefs.isBiometricEnabled(),
             antiTamperEnabled = securityPrefs.isAntiTamperEnabled(),
+            alwaysProtectUninstall = securityPrefs.isAlwaysProtectUninstallEnabled(),
+            blockSystemSettings = securityPrefs.isBlockSystemSettingsEnabled(),
+            fallbackMonitorEnabled = securityPrefs.isFallbackMonitorEnabled(),
             hardwareKeystoreActive = cryptoManager.isHardwareKeystoreAvailable(),
             themePreference = securityPrefs.getThemePreference(),
             dailyReminderEnabled = securityPrefs.isDailyReminderEnabled(),
@@ -146,6 +166,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
     private var rawLockEntities: List<com.example.data.AppLockEntity> = emptyList()
     private var suppressNextRelock = false
     private var hasBeenBackgrounded = false
+    private var pendingDeactivateAction: PermissionDeactivateAction? = null
 
     init {
         notificationScheduler.ensureChannelsCreated()
@@ -156,7 +177,6 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
-        // Observe Room active locks
         viewModelScope.launch {
             repository.observeActiveLockEntities().collect { entities ->
                 rawLockEntities = entities
@@ -164,7 +184,6 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
-        // Observe Room daily stats & streak
         viewModelScope.launch {
             repository.observeRecentDailyStats().collect { stats ->
                 val (weekly, streak) = repository.buildWeeklyChartAndStreak(stats)
@@ -174,17 +193,20 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
-        // Observe Room lock history
         viewModelScope.launch {
             repository.observeLockHistory().collect { history ->
                 _uiState.update { it.copy(lockHistory = history) }
             }
         }
 
-        // Live 1-second timer ticker for countdowns & automatic phase transitions
+        // Live 1-second ticker for countdowns, phase transitions, and maintenance window timer
         viewModelScope.launch {
             while (isActive) {
                 delay(1000L)
+                val maintSec = (LockEnforcementStore.remainingMaintenanceWindowMillis() / 1000L).toInt()
+                if (maintSec != _uiState.value.maintenanceWindowSecondsRemaining) {
+                    _uiState.update { it.copy(maintenanceWindowSecondsRemaining = maintSec) }
+                }
                 if (rawLockEntities.isNotEmpty()) {
                     val hadExpired = recomputeLiveLocks()
                     if (hadExpired) {
@@ -194,7 +216,6 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
-        // Background refresh of installed apps and usage stats (never blocks instant launch!)
         viewModelScope.launch {
             repository.syncEnforcementAndStats()
             refreshInstalledApps()
@@ -213,8 +234,29 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(selectedCategory = category) }
     }
 
+    fun openRestrictedSettingsGuide() {
+        _uiState.update { it.copy(showRestrictedSettingsGuide = true) }
+    }
+
+    fun dismissRestrictedSettingsGuide() {
+        _uiState.update { it.copy(showRestrictedSettingsGuide = false) }
+    }
+
     fun markExternalFlowLaunching() {
         suppressNextRelock = true
+    }
+
+    /**
+     * When the user is already unlocked inside FocusGuard and taps "Activate" for a missing
+     * permission while zero locks are active, grant a brief 30s window so System Settings
+     * blocking does not prevent granting that permission. Strictly refused if any lock is active.
+     */
+    fun preparePermissionActivationWindow() {
+        if (!_uiState.value.hasAnyActiveRestriction && _uiState.value.blockSystemSettings) {
+            if (LockEnforcementStore.openMaintenanceWindow(appContext, 30_000L)) {
+                _uiState.update { it.copy(maintenanceWindowSecondsRemaining = 30) }
+            }
+        }
     }
 
     fun onAppBackgrounded() {
@@ -224,10 +266,12 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
     fun onAppForegrounded() {
         val pinConfigured = securityPrefs.isPinConfigured()
         val health = ProtectionStatusChecker.checkHealth(appContext, pinConfigured)
+        val maintSec = (LockEnforcementStore.remainingMaintenanceWindowMillis() / 1000L).toInt()
         _uiState.update { state ->
             val shouldLock = hasBeenBackgrounded && !suppressNextRelock && pinConfigured && state.pinFlowMode == PinFlowMode.NONE
             state.copy(
                 protectionHealth = health,
+                maintenanceWindowSecondsRemaining = maintSec,
                 biometricAvailable = BiometricHelper.isBiometricAvailable(appContext),
                 isAppUnlocked = if (shouldLock) false else state.isAppUnlocked,
                 pinFlowMode = if (shouldLock) PinFlowMode.UNLOCK_APP else state.pinFlowMode,
@@ -239,6 +283,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             repository.syncEnforcementAndStats()
+            refreshProtectionHealth()
         }
     }
 
@@ -253,7 +298,12 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // --- PIN & Biometric Security ---
+    private fun refreshProtectionHealth() {
+        val health = ProtectionStatusChecker.checkHealth(appContext, securityPrefs.isPinConfigured())
+        _uiState.update { it.copy(protectionHealth = health) }
+    }
+
+    // --- PIN, Biometric & Gated Permission Deactivation ---
 
     fun startPinSetup() {
         _uiState.update { it.copy(pinFlowMode = PinFlowMode.SETUP_NEW, pinError = null) }
@@ -269,15 +319,38 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun requestDisablePin() {
         if (_uiState.value.hasAnyActiveRestriction) {
-            emitMessage("Anti-Tamper Active: PIN protection cannot be removed while a lock or cooldown is running.")
+            emitMessage("Anti-Tamper Active: PIN protection cannot be removed while a timer, lock, or cooldown is running.")
             return
         }
         _uiState.update { it.copy(pinFlowMode = PinFlowMode.DISABLE_VERIFY, pinError = null) }
     }
 
+    /**
+     * Strictly gates permission deactivation behind (1) zero active locks/timers AND (2) Guard PIN / Biometrics.
+     */
+    fun requestPermissionDeactivate(action: PermissionDeactivateAction) {
+        if (_uiState.value.hasAnyActiveRestriction) {
+            emitMessage("Anti-Tamper Active: Permissions cannot be deactivated while any timer, lock, or cooldown is running.")
+            return
+        }
+        if (securityPrefs.isPinConfigured()) {
+            pendingDeactivateAction = action
+            _uiState.update { it.copy(pinFlowMode = PinFlowMode.VERIFY_FOR_DEACTIVATE, pinError = null) }
+        } else {
+            executeAuthorizedDeactivate(action)
+        }
+    }
+
+    fun closeMaintenanceWindowNow() {
+        LockEnforcementStore.closeMaintenanceWindow()
+        _uiState.update { it.copy(maintenanceWindowSecondsRemaining = 0) }
+        emitMessage("Anti-Uninstall Shield re-locked immediately.")
+    }
+
     fun cancelPinFlow() {
         val mode = _uiState.value.pinFlowMode
         if (mode != PinFlowMode.UNLOCK_APP) {
+            pendingDeactivateAction = null
             _uiState.update { it.copy(pinFlowMode = PinFlowMode.NONE, pinError = null) }
         }
     }
@@ -303,7 +376,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             PinFlowMode.DISABLE_VERIFY -> {
                 if (_uiState.value.hasAnyActiveRestriction) {
                     _uiState.update { it.copy(pinFlowMode = PinFlowMode.NONE, pinError = null) }
-                    emitMessage("Cannot remove PIN while a lock is active.")
+                    emitMessage("Cannot remove PIN while a lock or timer is active.")
                     return
                 }
                 if (securityPrefs.verifyPin(pin)) {
@@ -322,6 +395,18 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
                     emitMessage("Guard PIN removed.")
                 } else {
                     _uiState.update { it.copy(pinError = "Incorrect PIN.") }
+                }
+            }
+            PinFlowMode.VERIFY_FOR_DEACTIVATE -> {
+                if (securityPrefs.verifyPin(pin)) {
+                    val action = pendingDeactivateAction
+                    pendingDeactivateAction = null
+                    _uiState.update { it.copy(pinFlowMode = PinFlowMode.NONE, pinError = null) }
+                    if (action != null) {
+                        executeAuthorizedDeactivate(action)
+                    }
+                } else {
+                    _uiState.update { it.copy(pinError = "Incorrect PIN. Deactivation denied.") }
                 }
             }
             else -> Unit
@@ -353,7 +438,69 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
             PinFlowMode.CHANGE_VERIFY_OLD -> {
                 _uiState.update { it.copy(pinFlowMode = PinFlowMode.CHANGE_SET_NEW, pinError = null) }
             }
+            PinFlowMode.VERIFY_FOR_DEACTIVATE -> {
+                val action = pendingDeactivateAction
+                pendingDeactivateAction = null
+                _uiState.update { it.copy(pinFlowMode = PinFlowMode.NONE, pinError = null) }
+                if (action != null) {
+                    executeAuthorizedDeactivate(action)
+                }
+            }
             else -> Unit
+        }
+    }
+
+    private fun executeAuthorizedDeactivate(action: PermissionDeactivateAction) {
+        if (_uiState.value.hasAnyActiveRestriction) {
+            emitMessage("Cannot deactivate while a lock, usage timer, or cooldown is active.")
+            return
+        }
+        when (action) {
+            PermissionDeactivateAction.DEVICE_ADMIN -> {
+                val removed = ProtectionStatusChecker.deactivateDeviceAdmin(appContext)
+                refreshProtectionHealth()
+                emitMessage(
+                    if (removed) "Device Admin Uninstall Guard deactivated." else "Could not deactivate Device Admin."
+                )
+            }
+            PermissionDeactivateAction.ACCESSIBILITY -> {
+                LockEnforcementStore.openMaintenanceWindow(appContext, 60_000L)
+                _uiState.update { it.copy(maintenanceWindowSecondsRemaining = 60) }
+                markExternalFlowLaunching()
+                _effects.tryEmit(
+                    UiEffect.OpenSettingsIntent(ProtectionStatusChecker.createAccessibilitySettingsIntent())
+                )
+                emitMessage("60s authorized window opened — you may turn off Accessibility now.")
+            }
+            PermissionDeactivateAction.USAGE_ACCESS -> {
+                LockEnforcementStore.openMaintenanceWindow(appContext, 60_000L)
+                _uiState.update { it.copy(maintenanceWindowSecondsRemaining = 60) }
+                markExternalFlowLaunching()
+                _effects.tryEmit(
+                    UiEffect.OpenSettingsIntent(ProtectionStatusChecker.createUsageAccessSettingsIntent())
+                )
+                emitMessage("60s authorized window opened for Usage Access settings.")
+            }
+            PermissionDeactivateAction.NOTIFICATIONS -> {
+                markExternalFlowLaunching()
+                _effects.tryEmit(
+                    UiEffect.OpenSettingsIntent(ProtectionStatusChecker.createAppNotificationSettingsIntent(appContext))
+                )
+            }
+            PermissionDeactivateAction.DISABLE_ALWAYS_PROTECT_UNINSTALL -> {
+                securityPrefs.setAlwaysProtectUninstallEnabled(false)
+                LockEnforcementStore.setAlwaysProtectUninstall(appContext, false)
+                _uiState.update { it.copy(alwaysProtectUninstall = false) }
+                emitMessage("Always-On Uninstall Guard paused (still enforces automatically during active locks).")
+            }
+            PermissionDeactivateAction.DISABLE_BLOCK_SYSTEM_SETTINGS -> {
+                securityPrefs.setBlockSystemSettingsEnabled(false)
+                LockEnforcementStore.setBlockSystemSettings(appContext, false)
+                FocusGuardMonitorService.syncRunningState(appContext, securityPrefs.isFallbackMonitorEnabled())
+                refreshProtectionHealth()
+                _uiState.update { it.copy(blockSystemSettings = false) }
+                emitMessage("System Settings access restored (FocusGuard uninstall protection remains active).")
+            }
         }
     }
 
@@ -369,7 +516,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setAntiTamperEnabled(enabled: Boolean) {
         if (!enabled && _uiState.value.hasAnyActiveRestriction) {
-            emitMessage("Anti-Tamper Shield cannot be turned off while an active lock or cooldown is running.")
+            emitMessage("Anti-Tamper Shield cannot be turned off while an active timer, lock, or cooldown is running.")
             return
         }
         securityPrefs.setAntiTamperEnabled(enabled)
@@ -377,14 +524,54 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(antiTamperEnabled = enabled) }
     }
 
-    // --- Timed Locks & Mandatory Cooldowns ---
+    fun setAlwaysProtectUninstall(enabled: Boolean) {
+        if (!enabled) {
+            requestPermissionDeactivate(PermissionDeactivateAction.DISABLE_ALWAYS_PROTECT_UNINSTALL)
+            return
+        }
+        securityPrefs.setAlwaysProtectUninstallEnabled(true)
+        LockEnforcementStore.setAlwaysProtectUninstall(appContext, true)
+        LockEnforcementStore.closeMaintenanceWindow()
+        _uiState.update {
+            it.copy(alwaysProtectUninstall = true, maintenanceWindowSecondsRemaining = 0)
+        }
+        emitMessage("Always-On Uninstall & Deactivate Shield enabled.")
+    }
+
+    fun setBlockSystemSettings(enabled: Boolean) {
+        if (!enabled) {
+            requestPermissionDeactivate(PermissionDeactivateAction.DISABLE_BLOCK_SYSTEM_SETTINGS)
+            return
+        }
+        securityPrefs.setBlockSystemSettingsEnabled(true)
+        LockEnforcementStore.setBlockSystemSettings(appContext, true)
+        LockEnforcementStore.closeMaintenanceWindow()
+        FocusGuardMonitorService.syncRunningState(appContext, securityPrefs.isFallbackMonitorEnabled())
+        refreshProtectionHealth()
+        _uiState.update {
+            it.copy(blockSystemSettings = true, maintenanceWindowSecondsRemaining = 0)
+        }
+        emitMessage("System Settings is now blocked. Only Vault (with your PIN) can unlock it.")
+    }
+
+    fun setFallbackMonitorEnabled(enabled: Boolean) {
+        if (!enabled && _uiState.value.hasAnyActiveRestriction) {
+            emitMessage("Fallback Usage Monitor cannot be stopped while a timer or lock is active.")
+            return
+        }
+        securityPrefs.setFallbackMonitorEnabled(enabled)
+        FocusGuardMonitorService.syncRunningState(appContext, enabled)
+        refreshProtectionHealth()
+        _uiState.update { it.copy(fallbackMonitorEnabled = enabled) }
+    }
+
+    // --- Timed Allowance + Unbreakable Locks & Mandatory Cooldowns ---
 
     fun openConfigureLockSheet(app: InstalledAppInfo) {
         val active = _uiState.value.activeLocks.firstOrNull {
             it.packageName == app.packageName && it.isUnbreakableActive
         }
         if (active != null) {
-            // Anti-tampering: active locks open Extend-only sheet, never edit/shorten
             _uiState.update { it.copy(selectedLockToExtend = active) }
         } else {
             _uiState.update { it.copy(selectedAppToConfigure = app) }
@@ -405,6 +592,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun armTimedLock(
         app: InstalledAppInfo,
+        allowanceDurationMinutes: Int,
         lockDurationMinutes: Int,
         cooldownDurationMinutes: Int,
         note: String
@@ -414,18 +602,25 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
                 packageName = app.packageName,
                 appName = app.appName,
                 category = app.category,
+                allowanceDurationMinutes = allowanceDurationMinutes,
                 lockDurationMinutes = lockDurationMinutes,
                 cooldownDurationMinutes = cooldownDurationMinutes,
                 note = note
             )
             result.onSuccess {
+                refreshProtectionHealth()
                 _uiState.update {
                     it.copy(
                         selectedAppToConfigure = null,
                         selectedTab = NavTab.GUARD
                     )
                 }
-                emitMessage("${app.appName} locked for ${ReportExportManager.formatHoursMinutes(lockDurationMinutes)} + ${ReportExportManager.formatHoursMinutes(cooldownDurationMinutes)} cooldown.")
+                val msg = if (allowanceDurationMinutes > 0) {
+                    "${app.appName}: ${ReportExportManager.formatHoursMinutes(allowanceDurationMinutes)} allowed usage → auto-locks for ${ReportExportManager.formatHoursMinutes(lockDurationMinutes)} + ${ReportExportManager.formatHoursMinutes(cooldownDurationMinutes)} cooldown."
+                } else {
+                    "${app.appName} locked for ${ReportExportManager.formatHoursMinutes(lockDurationMinutes)} + ${ReportExportManager.formatHoursMinutes(cooldownDurationMinutes)} cooldown."
+                }
+                emitMessage(msg)
             }.onFailure { err ->
                 emitMessage(err.message ?: "Unable to lock app.")
             }
@@ -452,6 +647,7 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val result = repository.archiveExpiredLock(lock.packageName)
             result.onSuccess {
+                refreshProtectionHealth()
                 emitMessage("${lock.appName} completed and added to your focus streak.")
             }.onFailure { err ->
                 emitMessage(err.message ?: "Lock is still active.")
@@ -460,12 +656,18 @@ class FocusGuardViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun buildShieldPreviewIntent(lock: ActiveAppLock): Intent {
+        val previewPhase = if (lock.phase == LockPhase.ALLOWANCE) LockPhase.LOCKED else lock.phase
+        val previewRem = if (lock.phase == LockPhase.ALLOWANCE) {
+            lock.lockDurationMinutes * 60_000L
+        } else {
+            lock.remainingPhaseMillis
+        }
         return Intent(appContext, LockOverlayActivity::class.java).apply {
             putExtra(LockOverlayActivity.EXTRA_MODE, LockOverlayActivity.MODE_APP_BLOCKED)
             putExtra(LockOverlayActivity.EXTRA_PACKAGE_NAME, lock.packageName)
             putExtra(LockOverlayActivity.EXTRA_APP_NAME, lock.appName)
-            putExtra(LockOverlayActivity.EXTRA_PHASE, lock.phase.name)
-            putExtra(LockOverlayActivity.EXTRA_REMAINING_MS, lock.remainingPhaseMillis)
+            putExtra(LockOverlayActivity.EXTRA_PHASE, previewPhase.name)
+            putExtra(LockOverlayActivity.EXTRA_REMAINING_MS, previewRem)
             putExtra(LockOverlayActivity.EXTRA_TOTAL_REMAINING_MS, lock.totalRemainingMillis)
             putExtra(LockOverlayActivity.EXTRA_BLOCKED_ATTEMPTS, lock.blockedAttempts)
             putExtra(LockOverlayActivity.EXTRA_IS_PREVIEW, true)

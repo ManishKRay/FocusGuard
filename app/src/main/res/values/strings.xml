@@ -27,7 +27,7 @@
     <string name="overlay_phase_cooldown">MANDATORY COOLDOWN</string>
     <string name="overlay_phase_tamper">ANTI-TAMPER SHIELD</string>
     <string name="overlay_return_home">Return to Focus</string>
-    <string name="overlay_tamper_message">Settings and uninstall controls are locked while an active FocusGuard timer or cooldown is running.</string>
+    <string name="overlay_tamper_message">Uninstall, force-stop, and permission deactivation are blocked by FocusGuard. When no locks are active, use Vault with your PIN to authorize changes.</string>
     <string name="overlay_cooldown_message">Lock finished — mandatory cooldown is active to prevent impulsive re-opening.</string>
     <string name="overlay_locked_message">This app is strictly locked until the timer and mandatory cooldown officially expire.</string>
 

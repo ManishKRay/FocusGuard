@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.os.SystemClock
+import com.example.enforcement.FocusGuardMonitorService
 import com.example.notifications.NotificationScheduler
 import com.example.security.CryptoManager
 import com.example.security.SecurityPrefs
@@ -19,9 +20,9 @@ import java.util.Locale
 /**
  * Offline-first repository enforcing:
  * - Local AES-256-GCM encryption of sensitive app names & notes in Room
- * - Strict anti-tampering: active locks & mandatory cooldowns CANNOT be shortened or deleted early
- * - Instant sync to LockEnforcementStore for real-time AccessibilityService blocking
- * - Encrypted portable backup JSON for Google Drive & cross-device restore
+ * - Timed Usage Allowance (ALLOWANCE -> automatic LOCKED -> mandatory COOLDOWN)
+ * - Strict anti-tampering: active rules cannot be shortened or deleted early
+ * - Dual-engine enforcement sync (LockEnforcementStore + FocusGuardMonitorService)
  */
 class FocusGuardRepository(
     private val context: Context,
@@ -57,8 +58,10 @@ class FocusGuardRepository(
 
     fun toDomainLock(entity: AppLockEntity, nowWall: Long, nowElapsed: Long, bootCount: Int): ActiveAppLock {
         val (phase, phaseRem, totalRem) = LockEnforcementStore.evaluateTiming(
+            allowanceEndTimeMillis = entity.allowanceEndTimeMillis,
             lockEndTimeMillis = entity.lockEndTimeMillis,
             cooldownEndTimeMillis = entity.cooldownEndTimeMillis,
+            elapsedAllowanceEndMillis = entity.elapsedAllowanceEndMillis,
             elapsedLockEndMillis = entity.elapsedLockEndMillis,
             elapsedCooldownEndMillis = entity.elapsedCooldownEndMillis,
             bootCountAtCreation = entity.bootCountAtCreation,
@@ -67,15 +70,22 @@ class FocusGuardRepository(
             nowElapsedMillis = nowElapsed
         )
 
+        val allowTotalMs = (entity.allowanceDurationMinutes * 60_000L).coerceAtLeast(1L)
         val lockTotalMs = (entity.lockDurationMinutes * 60_000L).coerceAtLeast(1L)
         val coolTotalMs = (entity.cooldownDurationMinutes * 60_000L).coerceAtLeast(1L)
 
+        val allowanceProgress = when {
+            entity.allowanceDurationMinutes <= 0 -> 1f
+            phase == LockPhase.ALLOWANCE -> (1f - (phaseRem.toFloat() / allowTotalMs.toFloat())).coerceIn(0f, 1f)
+            else -> 1f
+        }
         val lockProgress = when (phase) {
+            LockPhase.ALLOWANCE -> 0f
             LockPhase.LOCKED -> (1f - (phaseRem.toFloat() / lockTotalMs.toFloat())).coerceIn(0f, 1f)
             LockPhase.COOLDOWN, LockPhase.EXPIRED -> 1f
         }
         val cooldownProgress = when (phase) {
-            LockPhase.LOCKED -> 0f
+            LockPhase.ALLOWANCE, LockPhase.LOCKED -> 0f
             LockPhase.COOLDOWN -> (1f - (phaseRem.toFloat() / coolTotalMs.toFloat())).coerceIn(0f, 1f)
             LockPhase.EXPIRED -> 1f
         }
@@ -88,11 +98,14 @@ class FocusGuardRepository(
             packageName = entity.packageName,
             appName = appName,
             category = category,
+            allowanceDurationMinutes = entity.allowanceDurationMinutes,
             lockDurationMinutes = entity.lockDurationMinutes,
             cooldownDurationMinutes = entity.cooldownDurationMinutes,
             lockStartTimeMillis = entity.lockStartTimeMillis,
+            allowanceEndTimeMillis = entity.allowanceEndTimeMillis,
             lockEndTimeMillis = entity.lockEndTimeMillis,
             cooldownEndTimeMillis = entity.cooldownEndTimeMillis,
+            elapsedAllowanceEndMillis = entity.elapsedAllowanceEndMillis,
             elapsedLockEndMillis = entity.elapsedLockEndMillis,
             elapsedCooldownEndMillis = entity.elapsedCooldownEndMillis,
             bootCountAtCreation = entity.bootCountAtCreation,
@@ -100,6 +113,7 @@ class FocusGuardRepository(
             phase = phase,
             remainingPhaseMillis = phaseRem,
             totalRemainingMillis = totalRem,
+            allowanceProgress = allowanceProgress,
             lockProgress = lockProgress,
             cooldownProgress = cooldownProgress,
             note = note
@@ -110,10 +124,12 @@ class FocusGuardRepository(
         packageName: String,
         appName: String,
         category: AppCategory,
+        allowanceDurationMinutes: Int = 0,
         lockDurationMinutes: Int,
         cooldownDurationMinutes: Int,
         note: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val safeAllowMin = allowanceDurationMinutes.coerceIn(0, 8 * 60)
         val safeLockMin = lockDurationMinutes.coerceIn(1, 72 * 60)
         val safeCoolMin = cooldownDurationMinutes.coerceIn(5, 24 * 60)
 
@@ -124,8 +140,10 @@ class FocusGuardRepository(
 
         if (existing != null) {
             val (existingPhase, _, _) = LockEnforcementStore.evaluateTiming(
+                allowanceEndTimeMillis = existing.allowanceEndTimeMillis,
                 lockEndTimeMillis = existing.lockEndTimeMillis,
                 cooldownEndTimeMillis = existing.cooldownEndTimeMillis,
+                elapsedAllowanceEndMillis = existing.elapsedAllowanceEndMillis,
                 elapsedLockEndMillis = existing.elapsedLockEndMillis,
                 elapsedCooldownEndMillis = existing.elapsedCooldownEndMillis,
                 bootCountAtCreation = existing.bootCountAtCreation,
@@ -135,24 +153,34 @@ class FocusGuardRepository(
             )
             if (existingPhase != LockPhase.EXPIRED) {
                 return@withContext Result.failure(
-                    IllegalStateException("$appName is already locked. Active locks cannot be modified or shortened—only extended.")
+                    IllegalStateException("$appName already has an active timer or lock. Active restrictions cannot be shortened—only extended.")
                 )
             }
         }
 
+        val allowMs = safeAllowMin * 60_000L
         val lockMs = safeLockMin * 60_000L
         val coolMs = safeCoolMin * 60_000L
+
+        val allowanceEndWall = if (safeAllowMin > 0) nowWall + allowMs else 0L
+        val allowanceEndElapsed = if (safeAllowMin > 0) nowElapsed + allowMs else 0L
+        val lockStartWall = if (safeAllowMin > 0) allowanceEndWall else nowWall
+        val lockStartElapsed = if (safeAllowMin > 0) allowanceEndElapsed else nowElapsed
+
         val entity = AppLockEntity(
             packageName = packageName,
             encryptedAppName = cryptoManager.encryptLocal(appName),
             category = category.name,
+            allowanceDurationMinutes = safeAllowMin,
             lockDurationMinutes = safeLockMin,
             cooldownDurationMinutes = safeCoolMin,
             lockStartTimeMillis = nowWall,
-            lockEndTimeMillis = nowWall + lockMs,
-            cooldownEndTimeMillis = nowWall + lockMs + coolMs,
-            elapsedLockEndMillis = nowElapsed + lockMs,
-            elapsedCooldownEndMillis = nowElapsed + lockMs + coolMs,
+            allowanceEndTimeMillis = allowanceEndWall,
+            lockEndTimeMillis = lockStartWall + lockMs,
+            cooldownEndTimeMillis = lockStartWall + lockMs + coolMs,
+            elapsedAllowanceEndMillis = allowanceEndElapsed,
+            elapsedLockEndMillis = lockStartElapsed + lockMs,
+            elapsedCooldownEndMillis = lockStartElapsed + lockMs + coolMs,
             bootCountAtCreation = bootCount,
             blockedAttempts = 0,
             isActive = true,
@@ -166,6 +194,7 @@ class FocusGuardRepository(
             notificationScheduler.scheduleLockTransitionAlerts(
                 packageName = packageName,
                 appName = appName,
+                allowanceEndTimeMillis = entity.allowanceEndTimeMillis,
                 lockEndTimeMillis = entity.lockEndTimeMillis,
                 cooldownEndTimeMillis = entity.cooldownEndTimeMillis
             )
@@ -176,7 +205,8 @@ class FocusGuardRepository(
     }
 
     /**
-     * Anti-Tampering Rule: Active locks can ONLY be extended, never shortened or cancelled.
+     * Anti-Tampering Rule: Active locks can ONLY be extended (never shortened or cancelled,
+     * and an active Allowance window can NEVER be lengthened).
      */
     suspend fun extendActiveLock(
         packageName: String,
@@ -197,8 +227,10 @@ class FocusGuardRepository(
         val nowElapsed = SystemClock.elapsedRealtime()
         val boot = LockEnforcementStore.currentBootCount(context)
         val (phase, _, _) = LockEnforcementStore.evaluateTiming(
+            allowanceEndTimeMillis = existing.allowanceEndTimeMillis,
             lockEndTimeMillis = existing.lockEndTimeMillis,
             cooldownEndTimeMillis = existing.cooldownEndTimeMillis,
+            elapsedAllowanceEndMillis = existing.elapsedAllowanceEndMillis,
             elapsedLockEndMillis = existing.elapsedLockEndMillis,
             elapsedCooldownEndMillis = existing.elapsedCooldownEndMillis,
             bootCountAtCreation = existing.bootCountAtCreation,
@@ -211,13 +243,13 @@ class FocusGuardRepository(
         val addCoolMs = extraCooldownMinutes * 60_000L
 
         val updated = if (phase == LockPhase.COOLDOWN) {
-            // Already in cooldown — extend cooldown end time strictly forward
             existing.copy(
                 cooldownDurationMinutes = existing.cooldownDurationMinutes + extraLockMinutes + extraCooldownMinutes,
                 cooldownEndTimeMillis = existing.cooldownEndTimeMillis + addLockMs + addCoolMs,
                 elapsedCooldownEndMillis = existing.elapsedCooldownEndMillis + addLockMs + addCoolMs
             )
         } else {
+            // During ALLOWANCE or LOCKED: allowance end time stays untouched; only lock/cooldown grows
             existing.copy(
                 lockDurationMinutes = existing.lockDurationMinutes + extraLockMinutes,
                 cooldownDurationMinutes = existing.cooldownDurationMinutes + extraCooldownMinutes,
@@ -236,6 +268,7 @@ class FocusGuardRepository(
             notificationScheduler.scheduleLockTransitionAlerts(
                 packageName = packageName,
                 appName = appName,
+                allowanceEndTimeMillis = updated.allowanceEndTimeMillis,
                 lockEndTimeMillis = updated.lockEndTimeMillis,
                 cooldownEndTimeMillis = updated.cooldownEndTimeMillis
             )
@@ -244,7 +277,7 @@ class FocusGuardRepository(
     }
 
     /**
-     * Strictly refuses to remove any lock whose active timer or mandatory cooldown has not expired.
+     * Strictly refuses to remove any lock whose allowance, active timer, or mandatory cooldown has not expired.
      */
     suspend fun archiveExpiredLock(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
         val existing = dao.getLockByPackage(packageName)
@@ -252,8 +285,10 @@ class FocusGuardRepository(
 
         val boot = LockEnforcementStore.currentBootCount(context)
         val (phase, _, _) = LockEnforcementStore.evaluateTiming(
+            allowanceEndTimeMillis = existing.allowanceEndTimeMillis,
             lockEndTimeMillis = existing.lockEndTimeMillis,
             cooldownEndTimeMillis = existing.cooldownEndTimeMillis,
+            elapsedAllowanceEndMillis = existing.elapsedAllowanceEndMillis,
             elapsedLockEndMillis = existing.elapsedLockEndMillis,
             elapsedCooldownEndMillis = existing.elapsedCooldownEndMillis,
             bootCountAtCreation = existing.bootCountAtCreation,
@@ -271,12 +306,7 @@ class FocusGuardRepository(
         Result.success(Unit)
     }
 
-    /**
-     * Merges blocked attempt counters recorded by FocusGuardAccessibilityService,
-     * archives expired locks into history & streak credits, and syncs live device UsageStats.
-     */
     suspend fun syncEnforcementAndStats() = withContext(Dispatchers.IO) {
-        // 1. Drain blocked attempt deltas recorded in real-time by the AccessibilityService
         val deltas = LockEnforcementStore.drainBlockedAttemptDeltas(context)
         if (deltas.isNotEmpty()) {
             val todayKey = todayDateKey()
@@ -299,15 +329,16 @@ class FocusGuardRepository(
             )
         }
 
-        // 2. Auto-archive locks that have fully completed both active lock + mandatory cooldown
         val active = dao.getActiveLocksSnapshot()
         val boot = LockEnforcementStore.currentBootCount(context)
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         for (entity in active) {
             val (phase, _, _) = LockEnforcementStore.evaluateTiming(
+                allowanceEndTimeMillis = entity.allowanceEndTimeMillis,
                 lockEndTimeMillis = entity.lockEndTimeMillis,
                 cooldownEndTimeMillis = entity.cooldownEndTimeMillis,
+                elapsedAllowanceEndMillis = entity.elapsedAllowanceEndMillis,
                 elapsedLockEndMillis = entity.elapsedLockEndMillis,
                 elapsedCooldownEndMillis = entity.elapsedCooldownEndMillis,
                 bootCountAtCreation = entity.bootCountAtCreation,
@@ -320,7 +351,6 @@ class FocusGuardRepository(
             }
         }
 
-        // 3. Refresh UsageStatsManager 7-day screen-time into Room
         val deviceUsage = usageStatsHelper.queryLast7DaysScreenTime()
         for ((dateKey, minutes) in deviceUsage) {
             val existing = dao.getDailyStat(dateKey)
@@ -336,23 +366,7 @@ class FocusGuardRepository(
             )
         }
 
-        // 4. Sync fast enforcement cache for AccessibilityService
         syncEnforcementStoreInternal()
-    }
-
-    suspend fun hasAnyActiveRestriction(): Boolean = withContext(Dispatchers.IO) {
-        val boot = LockEnforcementStore.currentBootCount(context)
-        dao.getActiveLocksSnapshot().any { entity ->
-            val (phase, _, _) = LockEnforcementStore.evaluateTiming(
-                lockEndTimeMillis = entity.lockEndTimeMillis,
-                cooldownEndTimeMillis = entity.cooldownEndTimeMillis,
-                elapsedLockEndMillis = entity.elapsedLockEndMillis,
-                elapsedCooldownEndMillis = entity.elapsedCooldownEndMillis,
-                bootCountAtCreation = entity.bootCountAtCreation,
-                currentBootCount = boot
-            )
-            phase != LockPhase.EXPIRED
-        }
     }
 
     suspend fun buildWeeklyChartAndStreak(statsFromDb: List<DailyStatEntity>): Pair<List<DailyStatPoint>, StreakSummary> {
@@ -378,7 +392,6 @@ class FocusGuardRepository(
             )
         }
 
-        // Compute current consecutive daily streak (today or yesterday anchored)
         var currentStreak = 0
         val checkCal = Calendar.getInstance()
         val todayStat = byDate[keyFormat.format(checkCal.time)]
@@ -399,7 +412,6 @@ class FocusGuardRepository(
             }
         }
 
-        // Compute best streak across all stored days
         val sortedDates = statsFromDb
             .filter { it.goalMet || it.completedLocksCount > 0 || it.focusMinutesSaved > 0 }
             .map { it.dateKey }
@@ -444,16 +456,13 @@ class FocusGuardRepository(
         )
     }
 
-    /**
-     * Builds an encrypted portable backup payload (.fgbackup) for Google Drive or local storage.
-     */
     suspend fun createEncryptedBackupBlob(passphrase: String): ByteArray = withContext(Dispatchers.IO) {
         val stats = dao.getAllDailyStatsSnapshot()
         val history = dao.getAllLockHistorySnapshot()
         val activeLocks = dao.getActiveLocksSnapshot()
 
         val root = JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("exportedAt", System.currentTimeMillis())
             put("dailyGoalMinutes", securityPrefs.getDailyFocusGoalMinutes())
             put("reminderHour", securityPrefs.getReminderHour())
@@ -493,9 +502,11 @@ class FocusGuardRepository(
                         put("packageName", l.packageName)
                         put("appName", cryptoManager.decryptLocal(l.encryptedAppName))
                         put("category", l.category)
+                        put("allowanceDurationMinutes", l.allowanceDurationMinutes)
                         put("lockDurationMinutes", l.lockDurationMinutes)
                         put("cooldownDurationMinutes", l.cooldownDurationMinutes)
                         put("lockStartTimeMillis", l.lockStartTimeMillis)
+                        put("allowanceEndTimeMillis", l.allowanceEndTimeMillis)
                         put("lockEndTimeMillis", l.lockEndTimeMillis)
                         put("cooldownEndTimeMillis", l.cooldownEndTimeMillis)
                         put("blockedAttempts", l.blockedAttempts)
@@ -510,10 +521,6 @@ class FocusGuardRepository(
         blob
     }
 
-    /**
-     * Restores an encrypted .fgbackup snapshot from Google Drive or local storage.
-     * Preserves any currently active local locks so restore can NEVER be abused to erase an active lock!
-     */
     suspend fun restoreEncryptedBackupBlob(blob: ByteArray, passphrase: String): Result<Int> =
         withContext(Dispatchers.IO) {
             val decrypted = cryptoManager.decryptPortableBackup(blob, passphrase)
@@ -569,7 +576,6 @@ class FocusGuardRepository(
                     }
                 }
 
-                // Restore any still-active locks from backup (never overwriting a longer local active lock)
                 val activeArr = root.optJSONArray("activeLocks")
                 val nowWall = System.currentTimeMillis()
                 val nowElapsed = SystemClock.elapsedRealtime()
@@ -582,7 +588,9 @@ class FocusGuardRepository(
                             val pkg = o.getString("packageName")
                             val existing = dao.getLockByPackage(pkg)
                             if (existing == null || existing.cooldownEndTimeMillis < coolEnd) {
+                                val allowEnd = o.optLong("allowanceEndTimeMillis", 0L)
                                 val lockEnd = o.optLong("lockEndTimeMillis", coolEnd)
+                                val remAllow = if (allowEnd > nowWall) allowEnd - nowWall else 0L
                                 val remLock = (lockEnd - nowWall).coerceAtLeast(0L)
                                 val remCool = (coolEnd - nowWall).coerceAtLeast(0L)
                                 dao.upsertLock(
@@ -590,11 +598,14 @@ class FocusGuardRepository(
                                         packageName = pkg,
                                         encryptedAppName = cryptoManager.encryptLocal(o.optString("appName", pkg)),
                                         category = o.optString("category", AppCategory.OTHER.name),
+                                        allowanceDurationMinutes = o.optInt("allowanceDurationMinutes", 0),
                                         lockDurationMinutes = o.optInt("lockDurationMinutes", 60),
                                         cooldownDurationMinutes = o.optInt("cooldownDurationMinutes", 30),
                                         lockStartTimeMillis = o.optLong("lockStartTimeMillis", nowWall),
+                                        allowanceEndTimeMillis = allowEnd,
                                         lockEndTimeMillis = lockEnd,
                                         cooldownEndTimeMillis = coolEnd,
+                                        elapsedAllowanceEndMillis = if (allowEnd > 0L) nowElapsed + remAllow else 0L,
                                         elapsedLockEndMillis = nowElapsed + remLock,
                                         elapsedCooldownEndMillis = nowElapsed + remCool,
                                         bootCountAtCreation = boot,
@@ -690,8 +701,10 @@ class FocusGuardRepository(
                 packageName = e.packageName,
                 appName = cryptoManager.decryptLocal(e.encryptedAppName).ifBlank { e.packageName },
                 lockStartTimeMillis = e.lockStartTimeMillis,
+                allowanceEndTimeMillis = e.allowanceEndTimeMillis,
                 lockEndTimeMillis = e.lockEndTimeMillis,
                 cooldownEndTimeMillis = e.cooldownEndTimeMillis,
+                elapsedAllowanceEndMillis = e.elapsedAllowanceEndMillis,
                 elapsedLockEndMillis = e.elapsedLockEndMillis,
                 elapsedCooldownEndMillis = e.elapsedCooldownEndMillis,
                 bootCountAtCreation = e.bootCountAtCreation,
@@ -701,7 +714,13 @@ class FocusGuardRepository(
         LockEnforcementStore.syncRules(
             context = context,
             rules = rules,
-            antiTamperEnabled = securityPrefs.isAntiTamperEnabled()
+            antiTamperEnabled = securityPrefs.isAntiTamperEnabled(),
+            alwaysProtectUninstall = securityPrefs.isAlwaysProtectUninstallEnabled(),
+            blockSystemSettings = securityPrefs.isBlockSystemSettingsEnabled()
+        )
+        FocusGuardMonitorService.syncRunningState(
+            context = context,
+            monitorEnabled = securityPrefs.isFallbackMonitorEnabled()
         )
     }
 

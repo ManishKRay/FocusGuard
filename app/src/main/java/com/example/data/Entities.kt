@@ -7,12 +7,18 @@ enum class AppCategory(val label: String) {
     GAMES("Games"),
     SOCIAL("Social"),
     VIDEO("Video"),
+    SYSTEM("System"),
     OTHER("Apps")
 }
 
 enum class LockPhase {
+    /** User is currently allowed to use the app until the usage timer expires, then it auto-locks. */
+    ALLOWANCE,
+    /** App is strictly blocked until the timed lock expires. */
     LOCKED,
+    /** Timed lock finished; mandatory cooldown keeps app blocked to prevent impulsive re-opening. */
     COOLDOWN,
+    /** Lock and mandatory cooldown have officially expired. */
     EXPIRED
 }
 
@@ -21,11 +27,14 @@ data class AppLockEntity(
     @PrimaryKey val packageName: String,
     val encryptedAppName: String,
     val category: String,
+    val allowanceDurationMinutes: Int = 0,
     val lockDurationMinutes: Int,
     val cooldownDurationMinutes: Int,
     val lockStartTimeMillis: Long,
+    val allowanceEndTimeMillis: Long = 0L,
     val lockEndTimeMillis: Long,
     val cooldownEndTimeMillis: Long,
+    val elapsedAllowanceEndMillis: Long = 0L,
     val elapsedLockEndMillis: Long,
     val elapsedCooldownEndMillis: Long,
     val bootCountAtCreation: Int,
@@ -61,11 +70,14 @@ data class ActiveAppLock(
     val packageName: String,
     val appName: String,
     val category: AppCategory,
+    val allowanceDurationMinutes: Int,
     val lockDurationMinutes: Int,
     val cooldownDurationMinutes: Int,
     val lockStartTimeMillis: Long,
+    val allowanceEndTimeMillis: Long,
     val lockEndTimeMillis: Long,
     val cooldownEndTimeMillis: Long,
+    val elapsedAllowanceEndMillis: Long,
     val elapsedLockEndMillis: Long,
     val elapsedCooldownEndMillis: Long,
     val bootCountAtCreation: Int,
@@ -73,11 +85,16 @@ data class ActiveAppLock(
     val phase: LockPhase,
     val remainingPhaseMillis: Long,
     val totalRemainingMillis: Long,
+    val allowanceProgress: Float,
     val lockProgress: Float,
     val cooldownProgress: Float,
     val note: String = ""
 ) {
+    /** True during ALLOWANCE, LOCKED, or COOLDOWN — cannot be shortened or cancelled once armed. */
     val isUnbreakableActive: Boolean
+        get() = phase == LockPhase.ALLOWANCE || phase == LockPhase.LOCKED || phase == LockPhase.COOLDOWN
+
+    val isCurrentlyBlocked: Boolean
         get() = phase == LockPhase.LOCKED || phase == LockPhase.COOLDOWN
 }
 

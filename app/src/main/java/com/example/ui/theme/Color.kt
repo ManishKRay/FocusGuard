@@ -19,6 +19,9 @@ val WarmAmberContainer = Color(0xFF33250C)
 val LockCrimson = Color(0xFFF25F5C)
 val LockCrimsonContainer = Color(0xFF381618)
 
+val AllowanceCyan = Color(0xFF38BDF8)
+val AllowanceCyanContainer = Color(0xFF0E293B)
+
 val MistPrimary = Color(0xFFF0F4F8)
 val MistSecondary = Color(0xFF9AA8BC)
 val MistTertiary = Color(0xFF64748B)
@@ -37,6 +40,9 @@ val LightAmberContainer = Color(0xFFFFF0D4)
 
 val DeepCrimson = Color(0xFFC93B38)
 val LightCrimsonContainer = Color(0xFFFFE4E3)
+
+val DeepCyan = Color(0xFF0284C7)
+val LightCyanContainer = Color(0xFFE0F2FE)
 
 val InkPrimary = Color(0xFF0F172A)
 val InkSecondary = Color(0xFF475569)

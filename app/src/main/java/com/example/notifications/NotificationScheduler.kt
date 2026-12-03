@@ -11,8 +11,8 @@ import com.example.R
 import java.util.Calendar
 
 /**
- * Schedules offline-first daily focus reminders and lock/cooldown phase transition alerts
- * across Android 7.0 (API 24) through Android 16 (API 36).
+ * Schedules offline-first daily focus reminders, allowance-ended lock alerts,
+ * and lock/cooldown phase transition alerts across Android 7.0 (API 24) through Android 16 (API 36).
  */
 class NotificationScheduler(private val context: Context) {
 
@@ -37,8 +37,18 @@ class NotificationScheduler(private val context: Context) {
             description = context.getString(R.string.channel_lock_events_desc)
         }
 
+        val monitorChannel = NotificationChannel(
+            CHANNEL_MONITOR,
+            "Active Guard Monitor",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Persistent status while FocusGuard enforces active app timers and locks."
+            setShowBadge(false)
+        }
+
         nm.createNotificationChannel(reminderChannel)
         nm.createNotificationChannel(lockEventsChannel)
+        nm.createNotificationChannel(monitorChannel)
     }
 
     fun scheduleDailyReminder(hour: Int, minute: Int) {
@@ -84,35 +94,51 @@ class NotificationScheduler(private val context: Context) {
     fun scheduleLockTransitionAlerts(
         packageName: String,
         appName: String,
+        allowanceEndTimeMillis: Long,
         lockEndTimeMillis: Long,
         cooldownEndTimeMillis: Long
     ) {
         ensureChannelsCreated()
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val baseCode = (packageName.hashCode() and 0x0FFF) * 2 + 1000
+        val baseCode = (packageName.hashCode() and 0x0FFF) * 3 + 1000
+        val now = System.currentTimeMillis()
 
-        if (lockEndTimeMillis > System.currentTimeMillis()) {
+        if (allowanceEndTimeMillis > now) {
+            val allowEndIntent = Intent(context, FocusGuardReminderReceiver::class.java).apply {
+                action = FocusGuardReminderReceiver.ACTION_ALLOWANCE_ENDED
+                putExtra(FocusGuardReminderReceiver.EXTRA_APP_NAME, appName)
+            }
+            val allowPi = PendingIntent.getBroadcast(
+                context,
+                baseCode,
+                allowEndIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, allowanceEndTimeMillis, allowPi)
+        }
+
+        if (lockEndTimeMillis > now) {
             val cooldownIntent = Intent(context, FocusGuardReminderReceiver::class.java).apply {
                 action = FocusGuardReminderReceiver.ACTION_COOLDOWN_STARTED
                 putExtra(FocusGuardReminderReceiver.EXTRA_APP_NAME, appName)
             }
             val cooldownPi = PendingIntent.getBroadcast(
                 context,
-                baseCode,
+                baseCode + 1,
                 cooldownIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, lockEndTimeMillis, cooldownPi)
         }
 
-        if (cooldownEndTimeMillis > System.currentTimeMillis()) {
+        if (cooldownEndTimeMillis > now) {
             val unlockedIntent = Intent(context, FocusGuardReminderReceiver::class.java).apply {
                 action = FocusGuardReminderReceiver.ACTION_LOCK_COMPLETED
                 putExtra(FocusGuardReminderReceiver.EXTRA_APP_NAME, appName)
             }
             val unlockedPi = PendingIntent.getBroadcast(
                 context,
-                baseCode + 1,
+                baseCode + 2,
                 unlockedIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -130,7 +156,7 @@ class NotificationScheduler(private val context: Context) {
             message = if (streakDays > 0) {
                 "Great consistency! Lock distracting games or social apps tonight to extend your streak."
             } else {
-                "Start a timed lock with mandatory cooldown to reclaim calm, distraction-free time."
+                "Start a timed lock or usage timer to reclaim calm, distraction-free time."
             }
         )
     }
@@ -138,6 +164,7 @@ class NotificationScheduler(private val context: Context) {
     companion object {
         const val CHANNEL_REMINDERS = "focusguard_reminders"
         const val CHANNEL_LOCK_EVENTS = "focusguard_lock_events"
+        const val CHANNEL_MONITOR = "focusguard_active_monitor"
         private const val REQ_DAILY_REMINDER = 4001
         private const val NOTIF_ID_TEST = 5001
     }

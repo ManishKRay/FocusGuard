@@ -33,6 +33,16 @@ class FocusGuardReminderReceiver : BroadcastReceiver() {
                     scheduler.scheduleDailyReminder(prefs.getReminderHour(), prefs.getReminderMinute())
                 }
             }
+            ACTION_ALLOWANCE_ENDED -> {
+                val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Your app"
+                postNotification(
+                    context = context,
+                    channelId = NotificationScheduler.CHANNEL_LOCK_EVENTS,
+                    notificationId = 5150 + appName.hashCode(),
+                    title = "$appName Usage Timer Ended",
+                    message = "Allowed usage time is up. $appName is now strictly locked until the timer & cooldown expire."
+                )
+            }
             ACTION_COOLDOWN_STARTED -> {
                 val appName = intent.getStringExtra(EXTRA_APP_NAME) ?: "Your app"
                 postNotification(
@@ -58,6 +68,7 @@ class FocusGuardReminderReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_DAILY_REMINDER = "com.example.action.DAILY_REMINDER"
+        const val ACTION_ALLOWANCE_ENDED = "com.example.action.ALLOWANCE_ENDED"
         const val ACTION_COOLDOWN_STARTED = "com.example.action.COOLDOWN_STARTED"
         const val ACTION_LOCK_COMPLETED = "com.example.action.LOCK_COMPLETED"
         const val EXTRA_APP_NAME = "extra_app_name"

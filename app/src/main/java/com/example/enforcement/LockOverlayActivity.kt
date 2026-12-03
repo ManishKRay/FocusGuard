@@ -161,8 +161,8 @@ private fun LockOverlayScreen(
     LaunchedEffect(targetPackage, mode) {
         while (true) {
             delay(1000L)
-            val live = if (targetPackage.isNotBlank()) {
-                LockEnforcementStore.getActiveRestriction(context, targetPackage)
+            val live = if (targetPackage.isNotBlank() && mode != LockOverlayActivity.MODE_ANTI_TAMPER) {
+                LockEnforcementStore.getBlockingRestriction(context, targetPackage)
             } else {
                 LockEnforcementStore.getPrimaryActiveRestriction(context)
             }
@@ -173,7 +173,7 @@ private fun LockOverlayScreen(
             } else {
                 remainingMs = (remainingMs - 1000L).coerceAtLeast(0L)
                 totalRemainingMs = (totalRemainingMs - 1000L).coerceAtLeast(0L)
-                if (totalRemainingMs == 0L && !isPreview) {
+                if (totalRemainingMs == 0L && !isPreview && mode != LockOverlayActivity.MODE_ANTI_TAMPER) {
                     onReturnHome()
                     break
                 }

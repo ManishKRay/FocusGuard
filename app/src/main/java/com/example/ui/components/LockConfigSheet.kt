@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -56,16 +58,21 @@ import java.util.Locale
 fun ConfigureLockSheet(
     app: InstalledAppInfo,
     onDismiss: () -> Unit,
-    onArmLock: (lockMinutes: Int, cooldownMinutes: Int, note: String) -> Unit
+    onArmLock: (allowanceMinutes: Int, lockMinutes: Int, cooldownMinutes: Int, note: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tokens = FocusGuardTokens.colors
-    var lockMinutes by remember(app.packageName) { mutableIntStateOf(120) } // 2 hours default
-    var cooldownMinutes by remember(app.packageName) { mutableIntStateOf(30) } // 30m mandatory cooldown
+
+    var useAllowanceMode by remember(app.packageName) { mutableStateOf(false) }
+    var allowanceMinutes by remember(app.packageName) { mutableIntStateOf(15) }
+    var lockMinutes by remember(app.packageName) { mutableIntStateOf(120) }
+    var cooldownMinutes by remember(app.packageName) { mutableIntStateOf(30) }
     var note by remember(app.packageName) { mutableStateOf("") }
 
+    val effectiveAllowance = if (useAllowanceMode) allowanceMinutes else 0
     val now = System.currentTimeMillis()
-    val lockEnd = now + lockMinutes * 60_000L
+    val allowEnd = now + effectiveAllowance * 60_000L
+    val lockEnd = allowEnd + lockMinutes * 60_000L
     val cooldownEnd = lockEnd + cooldownMinutes * 60_000L
     val timeFormat = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
 
@@ -78,9 +85,10 @@ fun ConfigureLockSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(15.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -88,27 +96,145 @@ fun ConfigureLockSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = tokens.shieldActiveContainer,
+                    color = if (useAllowanceMode) tokens.allowanceContainer else tokens.shieldActiveContainer,
                     modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Lock,
+                        imageVector = if (useAllowanceMode) Icons.Filled.Timer else Icons.Filled.Lock,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (useAllowanceMode) tokens.allowance else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(10.dp)
                     )
                 }
                 Column {
                     Text(
-                        text = "Lock ${app.appName}",
+                        text = if (useAllowanceMode) "Allow Timer → Lock ${app.appName}" else "Lock ${app.appName}",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${app.category.label} • Unbreakable Timed Lock + Cooldown",
+                        text = "${app.category.label} • Unbreakable Timer + Mandatory Cooldown",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Mode selector: Lock Now vs Allow Usage Timer -> Then Lock
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !useAllowanceMode,
+                    onClick = { useAllowanceMode = false },
+                    label = { Text("Lock Now") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.shieldActiveContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.primary,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("mode_lock_now_chip")
+                )
+                FilterChip(
+                    selected = useAllowanceMode,
+                    onClick = { useAllowanceMode = true },
+                    label = { Text("Allow Timer → Lock") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = tokens.allowanceContainer,
+                        selectedLabelColor = tokens.allowance,
+                        selectedLeadingIconColor = tokens.allowance
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("mode_allow_timer_chip")
+                )
+            }
+
+            // Allowed usage timer picker (shown in Allow Timer -> Then Lock mode)
+            if (useAllowanceMode) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = tokens.allowanceContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, tokens.allowance.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Allowed Usage Timer",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = ReportExportManager.formatHoursMinutes(allowanceMinutes),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.allowance,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        val allowPresets = listOf(5, 10, 15, 20, 30, 45, 60)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            allowPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = allowanceMinutes == preset,
+                                    onClick = { allowanceMinutes = preset },
+                                    label = { Text(ReportExportManager.formatHoursMinutes(preset)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = tokens.allowanceContainer,
+                                        selectedLabelColor = tokens.allowance
+                                    )
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Auto-locks the exact second timer hits 00:00",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row {
+                                IconButton(
+                                    onClick = { allowanceMinutes = (allowanceMinutes - 5).coerceAtLeast(1) },
+                                    modifier = Modifier.testTag("allowance_minus_button")
+                                ) {
+                                    Icon(Icons.Filled.Remove, contentDescription = "Decrease allowed time")
+                                }
+                                IconButton(
+                                    onClick = { allowanceMinutes = (allowanceMinutes + 5).coerceAtMost(240) },
+                                    modifier = Modifier.testTag("allowance_plus_button")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "Increase allowed time")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -120,7 +246,7 @@ fun ConfigureLockSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Active Lock Duration",
+                        text = if (useAllowanceMode) "Auto-Lock Duration After Timer" else "Active Lock Duration",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -261,12 +387,16 @@ fun ConfigureLockSheet(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Locked until ${timeFormat.format(Date(lockEnd))} → Cooldown until ${timeFormat.format(Date(cooldownEnd))}",
+                            text = if (useAllowanceMode) {
+                                "Use until ${timeFormat.format(Date(allowEnd))} → Auto-Locks until ${timeFormat.format(Date(lockEnd))} → Cooldown until ${timeFormat.format(Date(cooldownEnd))}"
+                            } else {
+                                "Locked until ${timeFormat.format(Date(lockEnd))} → Cooldown until ${timeFormat.format(Date(cooldownEnd))}"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Anti-Tamper Mode: Once armed, this timer cannot be shortened, edited, or cancelled early.",
+                            text = "Anti-Tamper Mode: Once armed, this schedule cannot be shortened, cancelled, or uninstalled early.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -275,17 +405,21 @@ fun ConfigureLockSheet(
             }
 
             Button(
-                onClick = { onArmLock(lockMinutes, cooldownMinutes, note) },
+                onClick = { onArmLock(effectiveAllowance, lockMinutes, cooldownMinutes, note) },
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
                     .testTag("arm_lock_button")
             ) {
-                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(
+                    imageVector = if (useAllowanceMode) Icons.Filled.Timer else Icons.Filled.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(
-                    text = "Arm Unbreakable Lock",
+                    text = if (useAllowanceMode) "Start Usage Timer → Auto-Lock" else "Arm Unbreakable Lock",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -331,7 +465,11 @@ fun ExtendLockSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Anti-Tamper Active: Reducing duration or unlocking early is strictly disabled during an active restriction. You may only extend the timer.",
+                    text = if (lock.phase == LockPhase.ALLOWANCE) {
+                        "Anti-Tamper Active: Allowed usage time cannot be extended or cancelled. You may only extend the upcoming auto-lock duration."
+                    } else {
+                        "Anti-Tamper Active: Reducing duration or unlocking early is strictly disabled during an active restriction. You may only extend the timer."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(14.dp)
@@ -360,7 +498,7 @@ fun ExtendLockSheet(
                 }
             }
 
-            if (lock.phase == LockPhase.LOCKED) {
+            if (lock.phase != LockPhase.COOLDOWN) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Add Extra Mandatory Cooldown",

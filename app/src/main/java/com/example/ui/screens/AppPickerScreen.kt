@@ -62,7 +62,11 @@ fun AppPickerScreen(
     val filteredApps = remember(state.installedApps, state.appsSearchQuery, state.selectedCategory) {
         val q = state.appsSearchQuery.trim().lowercase()
         state.installedApps.filter { app ->
-            val catOk = state.selectedCategory == null || app.category == state.selectedCategory
+            val catOk = when (state.selectedCategory) {
+                null -> true
+                AppCategory.SYSTEM -> app.isSystemApp || app.category == AppCategory.SYSTEM
+                else -> app.category == state.selectedCategory
+            }
             val queryOk = q.isEmpty() ||
                 app.appName.lowercase().contains(q) ||
                 app.packageName.lowercase().contains(q)
@@ -88,7 +92,7 @@ fun AppPickerScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Tap any installed app to arm an unbreakable timed lock",
+                    text = "Tap any user or system app (including Settings) to lock or set a usage timer",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -110,7 +114,7 @@ fun AppPickerScreen(
         OutlinedTextField(
             value = state.appsSearchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Search games, social, or video apps") },
+            placeholder = { Text("Search apps, games, or system apps (Settings…)") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 if (state.appsSearchQuery.isNotEmpty()) {
@@ -144,7 +148,11 @@ fun AppPickerScreen(
                 )
             )
             AppCategory.entries.forEach { category ->
-                val count = state.installedApps.count { it.category == category }
+                val count = if (category == AppCategory.SYSTEM) {
+                    state.installedApps.count { it.isSystemApp || it.category == AppCategory.SYSTEM }
+                } else {
+                    state.installedApps.count { it.category == category }
+                }
                 FilterChip(
                     selected = state.selectedCategory == category,
                     onClick = { onSelectCategory(category) },
@@ -233,15 +241,34 @@ private fun InstalledAppRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = app.category.label,
+                    text = if (app.isSystemApp && app.category != AppCategory.SYSTEM) {
+                        "${app.category.label} • System App"
+                    } else if (app.isSystemApp) {
+                        "System App"
+                    } else {
+                        app.category.label
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (activeLock != null) {
-                val accent = if (activeLock.phase == LockPhase.COOLDOWN) tokens.cooldown else MaterialTheme.colorScheme.primary
-                val bg = if (activeLock.phase == LockPhase.COOLDOWN) tokens.cooldownContainer else tokens.shieldActiveContainer
+                val accent = when (activeLock.phase) {
+                    LockPhase.ALLOWANCE -> tokens.allowance
+                    LockPhase.COOLDOWN -> tokens.cooldown
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                val bg = when (activeLock.phase) {
+                    LockPhase.ALLOWANCE -> tokens.allowanceContainer
+                    LockPhase.COOLDOWN -> tokens.cooldownContainer
+                    else -> tokens.shieldActiveContainer
+                }
+                val icon = when (activeLock.phase) {
+                    LockPhase.ALLOWANCE -> Icons.Filled.HourglassBottom
+                    LockPhase.COOLDOWN -> Icons.Filled.HourglassBottom
+                    else -> Icons.Filled.Lock
+                }
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = bg
@@ -252,13 +279,17 @@ private fun InstalledAppRow(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = if (activeLock.phase == LockPhase.COOLDOWN) Icons.Filled.HourglassBottom else Icons.Filled.Lock,
+                            imageVector = icon,
                             contentDescription = null,
                             tint = accent,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = formatDurationHms(activeLock.remainingPhaseMillis),
+                            text = if (activeLock.phase == LockPhase.ALLOWANCE) {
+                                "USE ${formatDurationHms(activeLock.remainingPhaseMillis)}"
+                            } else {
+                                formatDurationHms(activeLock.remainingPhaseMillis)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = accent
                         )

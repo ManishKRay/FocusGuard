@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -16,12 +17,13 @@ data class InstalledAppInfo(
     val packageName: String,
     val appName: String,
     val category: AppCategory,
-    val iconBitmap: Bitmap?
+    val iconBitmap: Bitmap?,
+    val isSystemApp: Boolean = false
 )
 
 /**
- * Queries launchable installed apps using standard ACTION_MAIN + CATEGORY_LAUNCHER
- * declared via <queries> in AndroidManifest.xml (no restricted QUERY_ALL_PACKAGES needed).
+ * Queries launchable installed user and system apps (including System Settings) using
+ * standard ACTION_MAIN + CATEGORY_LAUNCHER declared via <queries> in AndroidManifest.xml.
  */
 class InstalledAppsProvider(private val context: Context) {
 
@@ -42,12 +44,9 @@ class InstalledAppsProvider(private val context: Context) {
             pm.queryIntentActivities(launcherIntent, 0)
         }
 
+        // Only exclude FocusGuard itself and Emergency SOS so System Settings and all system apps can be locked
         val excludedPackages = setOf(
             selfPackage,
-            "com.android.settings",
-            "com.android.dialer",
-            "com.google.android.dialer",
-            "com.android.phone",
             "com.android.emergency"
         )
 
@@ -62,7 +61,10 @@ class InstalledAppsProvider(private val context: Context) {
             val appName = resolveInfo.loadLabel(pm)?.toString()?.trim()
                 ?.takeIf { it.isNotEmpty() } ?: pkg
             val appInfo = activityInfo.applicationInfo
-            val category = classifyApp(pkg, appName, appInfo)
+            val isSystem = appInfo != null &&
+                ((appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                    (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
+            val category = classifyApp(pkg, appName, appInfo, isSystem)
             val icon = try {
                 drawableToBitmap(resolveInfo.loadIcon(pm))
             } catch (_: Exception) {
@@ -73,9 +75,42 @@ class InstalledAppsProvider(private val context: Context) {
                     packageName = pkg,
                     appName = appName,
                     category = category,
-                    iconBitmap = icon
+                    iconBitmap = icon,
+                    isSystemApp = isSystem
                 )
             )
+        }
+
+        // Ensure the device's System Settings app is always present in the list even if hidden from launcher queries
+        try {
+            val settingsIntent = Intent(Settings.ACTION_SETTINGS)
+            val settingsResolve = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(settingsIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(settingsIntent, 0)
+            }
+            val settingsPkg = settingsResolve?.activityInfo?.packageName
+            if (!settingsPkg.isNullOrBlank() && settingsPkg !in excludedPackages && seen.add(settingsPkg)) {
+                val label = settingsResolve.loadLabel(pm)?.toString()?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: "Settings"
+                val icon = try {
+                    drawableToBitmap(settingsResolve.loadIcon(pm))
+                } catch (_: Exception) {
+                    null
+                }
+                results.add(
+                    InstalledAppInfo(
+                        packageName = settingsPkg,
+                        appName = label,
+                        category = AppCategory.SYSTEM,
+                        iconBitmap = icon,
+                        isSystemApp = true
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            // Safe fallback if OEM restricts resolveActivity
         }
 
         results.sortedWith(
@@ -84,7 +119,8 @@ class InstalledAppsProvider(private val context: Context) {
                     AppCategory.GAMES -> 0
                     AppCategory.SOCIAL -> 1
                     AppCategory.VIDEO -> 2
-                    AppCategory.OTHER -> 3
+                    AppCategory.SYSTEM -> 3
+                    AppCategory.OTHER -> 4
                 }
             }.thenBy { it.appName.lowercase() }
         )
@@ -102,10 +138,19 @@ class InstalledAppsProvider(private val context: Context) {
     private fun classifyApp(
         pkg: String,
         appName: String,
-        appInfo: ApplicationInfo?
+        appInfo: ApplicationInfo?,
+        isSystemApp: Boolean
     ): AppCategory {
         val lowerPkg = pkg.lowercase()
         val lowerName = appName.lowercase()
+
+        if (lowerPkg == "com.android.settings" ||
+            lowerPkg.contains(".settings") ||
+            lowerPkg.contains("packageinstaller") ||
+            lowerPkg.contains("securitycenter")
+        ) {
+            return AppCategory.SYSTEM
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && appInfo != null) {
             when (appInfo.category) {
@@ -144,6 +189,10 @@ class InstalledAppsProvider(private val context: Context) {
         )
         if (videoKeywords.any { lowerPkg.contains(it) || lowerName.contains(it) }) {
             return AppCategory.VIDEO
+        }
+
+        if (isSystemApp) {
+            return AppCategory.SYSTEM
         }
 
         return AppCategory.OTHER

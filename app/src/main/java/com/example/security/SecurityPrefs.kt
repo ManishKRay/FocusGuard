@@ -100,12 +100,33 @@ class SecurityPrefs(
         prefs.edit().putInt(KEY_DAILY_GOAL_MINUTES, minutes.coerceIn(15, 720)).apply()
     }
 
+    fun isAlwaysProtectUninstallEnabled(): Boolean = prefs.getBoolean(KEY_ALWAYS_PROTECT_UNINSTALL, true)
+
+    fun setAlwaysProtectUninstallEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ALWAYS_PROTECT_UNINSTALL, enabled).apply()
+    }
+
+    fun isFallbackMonitorEnabled(): Boolean = prefs.getBoolean(KEY_FALLBACK_MONITOR, true)
+
+    fun setFallbackMonitorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FALLBACK_MONITOR, enabled).apply()
+    }
+
+    fun isBlockSystemSettingsEnabled(): Boolean = prefs.getBoolean(KEY_BLOCK_SYSTEM_SETTINGS, false)
+
+    fun setBlockSystemSettingsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_SYSTEM_SETTINGS, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "focusguard_secure_prefs"
         private const val KEY_PIN_SALT_ENC = "pin_salt_enc"
         private const val KEY_PIN_HASH_ENC = "pin_hash_enc"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_ANTI_TAMPER = "anti_tamper_enabled"
+        private const val KEY_ALWAYS_PROTECT_UNINSTALL = "always_protect_uninstall"
+        private const val KEY_FALLBACK_MONITOR = "fallback_monitor_enabled"
+        private const val KEY_BLOCK_SYSTEM_SETTINGS = "block_system_settings_enabled"
         private const val KEY_THEME = "theme_preference"
         private const val KEY_REMINDER_ENABLED = "daily_reminder_enabled"
         private const val KEY_LOCK_ALERTS_ENABLED = "lock_alerts_enabled"

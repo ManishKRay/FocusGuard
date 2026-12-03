@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.dp
 
 @Immutable
 data class FocusGuardSemanticColors(
+    val allowance: Color,
+    val allowanceContainer: Color,
     val cooldown: Color,
     val cooldownContainer: Color,
     val hardLock: Color,
@@ -26,6 +28,8 @@ data class FocusGuardSemanticColors(
 )
 
 private val DarkSemanticColors = FocusGuardSemanticColors(
+    allowance = AllowanceCyan,
+    allowanceContainer = AllowanceCyanContainer,
     cooldown = WarmAmber,
     cooldownContainer = WarmAmberContainer,
     hardLock = LockCrimson,
@@ -37,6 +41,8 @@ private val DarkSemanticColors = FocusGuardSemanticColors(
 )
 
 private val LightSemanticColors = FocusGuardSemanticColors(
+    allowance = DeepCyan,
+    allowanceContainer = LightCyanContainer,
     cooldown = DeepAmber,
     cooldownContainer = LightAmberContainer,
     hardLock = DeepCrimson,
